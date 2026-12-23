@@ -6,10 +6,12 @@ ip.cx 首页是服务端渲染的：直接 GET 就会把「访问者 IP」的归
 """
 from __future__ import annotations
 
+import functools
 import gzip
 import html
 import json
 import re
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -108,6 +110,24 @@ def _decode_body(resp) -> str:
     return raw.decode("utf-8", "replace")
 
 
+@functools.lru_cache(maxsize=1)
+def _ssl_context() -> ssl.SSLContext:
+    """构建 TLS 校验上下文：在系统根证书基础上叠加 certifi（若已安装）。"""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(cafile=certifi.where())
+        return ctx
+    except Exception:
+        pass
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        pass
+    return ctx
+
+
 def _opener(proxy_url: str | None):
     import http.cookiejar
 
@@ -115,6 +135,7 @@ def _opener(proxy_url: str | None):
     # 显式指定代理；proxy_url 为空时也传空字典，避免 urllib 自动读取系统代理
     handlers.append(urllib.request.ProxyHandler(
         {"http": proxy_url, "https": proxy_url} if proxy_url else {}))
+    handlers.append(urllib.request.HTTPSHandler(context=_ssl_context()))
     return urllib.request.build_opener(*handlers)
 
 

@@ -23,10 +23,12 @@
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import gzip
 import http.cookiejar
 import json
 import re
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -135,12 +137,31 @@ _UNSUPPORTED_BODY_MARKERS = (
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _ssl_context() -> ssl.SSLContext:
+    """构建 TLS 校验上下文：在系统根证书基础上叠加 certifi（若已安装）。"""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(cafile=certifi.where())
+        return ctx
+    except Exception:
+        pass
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        pass
+    return ctx
+
+
 def _opener(proxy_url: str | None):
     handlers = [
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         urllib.request.ProxyHandler(
             {"http": proxy_url, "https": proxy_url} if proxy_url else {}
         ),
+        urllib.request.HTTPSHandler(context=_ssl_context()),
     ]
     return urllib.request.build_opener(*handlers)
 

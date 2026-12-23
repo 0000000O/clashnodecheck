@@ -17,7 +17,9 @@ import threading
 import time
 import traceback
 
+import cloudflare
 import gemini
+import github_raw
 import ipcx
 import youtube
 from clash import ClashAPI, ClashError
@@ -90,6 +92,10 @@ class Runner:
             if cfg.get("check_yt_translate", True):
                 vid = youtube.normalize_video_id(str(cfg.get("yt_video_id") or ""))
                 extra_tips.append(f"YT翻译：开启（{vid}）")
+            if cfg.get("check_cf_trace", True):
+                extra_tips.append("CF Trace：开启")
+            if cfg.get("check_gh_raw", True):
+                extra_tips.append("GitHub Raw：开启")
             tip_str = ("；" + "；".join(extra_tips)) if extra_tips else ""
             self._log(f"代理入口 {proxy_url}；测试组 [{group}] 原选中：{orig_sel}；原模式：{orig_mode}{tip_str}")
 
@@ -160,6 +166,8 @@ class Runner:
         retries = int(cfg.get("retries", 1))
         check_gem = bool(cfg.get("check_gemini", True)) and not self._stop.is_set()
         check_yt = bool(cfg.get("check_yt_translate", True)) and not self._stop.is_set()
+        check_cf = bool(cfg.get("check_cf_trace", True)) and not self._stop.is_set()
+        check_gh = bool(cfg.get("check_gh_raw", True)) and not self._stop.is_set()
 
         def _run_ipcx() -> dict:
             res = {}
@@ -211,45 +219,111 @@ class Runner:
                     },
                 }
 
-        # 阶段 1：ip.cx 与 YouTube 字幕翻译并发执行（不同域名互不干扰，且让 YouTube 在最干净的状态下先测）
-        # 若未开启 YouTube，则让 ip.cx 与 Gemini 直接并发；若两者都开启，则将 Gemini 错峰放在阶段 2，
-        # 避免同一节点同一毫秒并发轰炸 6 个 Google 接口互相牵连限流。
-        if check_yt:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                f_ipcx = pool.submit(_run_ipcx)
-                f_yt = pool.submit(_run_yt)
-                data = f_ipcx.result()
-                data.update(f_yt.result())
-
-            if check_gem and not self._stop.is_set():
-                node_reachable = (
-                    bool(data.get("ok"))
-                    or str(data.get("error") or "").startswith("HTTP ")
-                    or bool(data.get("yt_translate_code"))
+        def _run_cf() -> dict:
+            try:
+                return cloudflare.check(
+                    proxy_url,
+                    timeout=max(1.0, float(cfg.get("cf_trace_timeout_sec") or 10)),
+                    url=str(cfg.get("cf_trace_url") or cloudflare.DEFAULT_URL),
                 )
-                if node_reachable:
-                    g = _run_gemini()
-                    gemini.apply_ipcx_country(g, str(data.get("country_code") or ""))
-                    data.update(g)
-        elif check_gem:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                f_ipcx = pool.submit(_run_ipcx)
-                f_gem = pool.submit(_run_gemini)
-                data = f_ipcx.result()
-                g = f_gem.result()
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                return {
+                    "cf_trace_status": "error",
+                    "cf_trace_ip": "",
+                    "cf_trace_colo": "",
+                    "cf_trace_loc": "",
+                    "cf_trace_warp": "",
+                    "cf_trace_ms": 0,
+                    "cf_trace_detail": msg,
+                    "cf_trace_extra": {
+                        "status": "error",
+                        "label": "检测失败",
+                        "http_status": 0,
+                        "detail": msg,
+                    },
+                }
+
+        def _run_gh() -> dict:
+            try:
+                return github_raw.check(
+                    proxy_url,
+                    timeout=max(1.0, float(cfg.get("gh_raw_timeout_sec") or 12)),
+                    url=str(cfg.get("gh_raw_url") or github_raw.DEFAULT_URL),
+                )
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                return {
+                    "gh_raw_status": "error",
+                    "gh_raw_code": 0,
+                    "gh_raw_pop": "",
+                    "gh_raw_ms": 0,
+                    "gh_raw_detail": msg,
+                    "gh_raw_extra": {
+                        "status": "error",
+                        "label": "检测失败",
+                        "http_status": 0,
+                        "detail": msg,
+                    },
+                }
+
+        # 阶段 1：ip.cx、YouTube、Cloudflare Trace、GitHub Raw 并发执行（分属不同域名与 CDN，互不干扰）。
+        # 若未开启 YouTube，则让 Gemini 也在阶段 1 并发；若两者都开启，则将 Gemini 错峰放在阶段 2，
+        # 避免同一节点同一毫秒并发轰炸 6 个 Google 接口互相牵连限流。
+        stage1_tasks: dict[str, object] = {"ipcx": _run_ipcx}
+        if check_yt:
+            stage1_tasks["yt"] = _run_yt
+        if check_cf:
+            stage1_tasks["cf"] = _run_cf
+        if check_gh:
+            stage1_tasks["gh"] = _run_gh
+        if check_gem and not check_yt:
+            stage1_tasks["gem"] = _run_gemini
+
+        if len(stage1_tasks) == 1:
+            stage1_res = {"ipcx": _run_ipcx()}
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(stage1_tasks)) as pool:
+                futs = {name: pool.submit(fn) for name, fn in stage1_tasks.items()}
+                stage1_res = {name: fut.result() for name, fut in futs.items()}
+
+        data = stage1_res["ipcx"]
+        if "yt" in stage1_res:
+            data.update(stage1_res["yt"])
+        if "cf" in stage1_res:
+            cf = stage1_res["cf"]
+            cloudflare.apply_ipcx_info(cf, str(data.get("ip") or ""), str(data.get("country_code") or ""))
+            data.update(cf)
+        if "gh" in stage1_res:
+            data.update(stage1_res["gh"])
+        if "gem" in stage1_res:
+            g = stage1_res["gem"]
+            gemini.apply_ipcx_country(g, str(data.get("country_code") or ""))
+            data.update(g)
+
+        if check_yt and check_gem and not self._stop.is_set():
+            node_reachable = (
+                bool(data.get("ok"))
+                or str(data.get("error") or "").startswith("HTTP ")
+                or bool(data.get("yt_translate_code"))
+                or data.get("cf_trace_status") in ("ok", "blocked")
+                or bool(data.get("gh_raw_code"))
+            )
+            if node_reachable:
+                g = _run_gemini()
                 gemini.apply_ipcx_country(g, str(data.get("country_code") or ""))
                 data.update(g)
-        else:
-            data = _run_ipcx()
 
         self.store.add_result(run_id, node, data, delay)
         gem_str = f" | Gemini: {gemini.format_summary(data)}" if data.get("gemini_level") else ""
         yt_str = f" | YT翻译: {youtube.format_summary(data)}" if data.get("yt_translate_status") else ""
+        cf_str = f" | CF: {cloudflare.format_summary(data)}" if data.get("cf_trace_status") else ""
+        gh_str = f" | GH Raw: {github_raw.format_summary(data)}" if data.get("gh_raw_status") else ""
         if data.get("ok"):
             self.state["ok"] += 1
             self._log(f"✓ {node} → {data.get('ip')}  {data.get('flag', '')}{data.get('country', '')} "
                       f"{data.get('city', '')} | {data.get('isp', '')} | {data.get('ip_type', '')} | "
-                      f"评分 {data.get('score')}{gem_str}{yt_str}")
+                      f"评分 {data.get('score')}{gem_str}{yt_str}{cf_str}{gh_str}")
         else:
             self.state["fail"] += 1
-            self._log(f"✗ {node}：{data.get('error')}{gem_str}{yt_str}", "error")
+            self._log(f"✗ {node}：{data.get('error')}{gem_str}{yt_str}{cf_str}{gh_str}", "error")

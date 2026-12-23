@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -17,11 +19,25 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import cloudflare
 import gemini
+import github_raw
 import youtube
 from clash import ClashAPI, ClashError
 from runner import Runner
-from store import COLUMNS, Store
+from store import COLUMNS, INT_COLUMNS, Store
+
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
+JSON_COLUMNS = ("fields_json", "geo_json", "gemini_json", "yt_translate_json", "cf_trace_json", "gh_raw_json")
+_GEM_LABEL_TO_KEY = {
+    **{v: k for k, v in gemini.LEVEL_LABELS.items()},
+    "仅网页": "web_only",
+    "不支持": "unsupported",
+    "失败": "error",
+}
+_YT_LABEL_TO_KEY = {**{v: k for k, v in youtube.STATUS_LABELS.items()}, "失败": "error"}
+_CF_LABEL_TO_KEY = {**{v: k for k, v in cloudflare.STATUS_LABELS.items()}, "失败": "error"}
+_GH_LABEL_TO_KEY = {**{v: k for k, v in github_raw.STATUS_LABELS.items()}, "失败": "error"}
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
@@ -48,6 +64,12 @@ DEFAULT_CONFIG = {
     "check_yt_translate": True,    # 同时检测 YouTube 自动字幕翻译（简体中文）可用性
     "yt_video_id": youtube.DEFAULT_VIDEO_ID,  # 测试视频 ID（需带英文 ASR 自动字幕）
     "yt_timeout_sec": 12,          # YouTube 字幕检测超时 (秒)
+    "check_cf_trace": True,        # 同时检测 Cloudflare Trace (one.one.one.one/cdn-cgi/trace)
+    "cf_trace_url": cloudflare.DEFAULT_URL,
+    "cf_trace_timeout_sec": 10,    # Cloudflare Trace 检测超时 (秒)
+    "check_gh_raw": True,          # 同时检测 GitHub Raw 下载可用性
+    "gh_raw_url": github_raw.DEFAULT_URL,
+    "gh_raw_timeout_sec": 12,      # GitHub Raw 检测超时 (秒)
     "auto_interval_min": 0,        # >0 时每隔 N 分钟自动测试一次
     "auto_nodes": [],              # 自动测试的节点；空 = 全部节点
     "listen_host": "127.0.0.1",
@@ -97,6 +119,154 @@ def clash() -> ClashAPI:
 
 def all_node_names() -> list[str]:
     return clash().nodes_and_groups()[0]
+
+
+# ---------------------------------------------------------------------- CSV 导入解析
+def _clean_str(val) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
+def _parse_int(val) -> int | None:
+    s = _clean_str(val)
+    if s is None:
+        return None
+    if s.lower().endswith("ms"):
+        s = s[:-2].strip()
+    try:
+        return int(round(float(s)))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _parse_tested_at(val, fallback_ts: float) -> float:
+    s = _clean_str(val)
+    if not s:
+        return fallback_ts
+    try:
+        num = float(s)
+        if num > 1e12:  # 毫秒时间戳
+            num /= 1000.0
+        if num > 0:
+            return num
+    except ValueError:
+        pass
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+    ):
+        try:
+            return datetime.strptime(s, fmt).timestamp()
+        except ValueError:
+            continue
+    try:
+        iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+        return datetime.fromisoformat(iso).timestamp()
+    except ValueError:
+        return fallback_ts
+
+
+def _parse_ok(val, ip: str | None, error: str | None) -> int:
+    s = _clean_str(val)
+    if s is not None:
+        low = s.lower()
+        if low in ("1", "true", "yes", "ok", "成功"):
+            return 1
+        if low in ("0", "false", "no", "fail", "失败"):
+            return 0
+    return 1 if (ip and not error) else 0
+
+
+def _decode_csv_bytes(raw: bytes) -> str:
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("无法识别文件编码，请使用 UTF-8 或 GBK 编码的 CSV 文件")
+
+
+def _sanitize_filename(name: str | None) -> str:
+    raw = (name or "").replace("\\", "/").split("/")[-1]
+    clean = re.sub(r"[\x00-\x1f\x7f]+", "", raw).strip()
+    return clean[:120]
+
+
+def _parse_csv_rows(text: str, fallback_ts: float) -> tuple[list[dict], int]:
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    if not reader.fieldnames:
+        raise ValueError("CSV 缺少表头")
+    fieldnames = [f.strip().lstrip("\ufeff") if f else "" for f in reader.fieldnames]
+    reader.fieldnames = fieldnames
+    if "node" not in fieldnames:
+        raise ValueError("CSV 缺少必需的 node 列，请导入本工具导出的 CSV 文件")
+
+    rows: list[dict] = []
+    skipped = 0
+    for raw_row in reader:
+        if not raw_row or all(_clean_str(v) is None for k, v in raw_row.items() if k is not None):
+            skipped += 1
+            continue
+        node = _clean_str(raw_row.get("node"))
+        if not node:
+            skipped += 1
+            continue
+
+        item: dict = {
+            "node": node,
+            "tested_at": _parse_tested_at(raw_row.get("tested_at"), fallback_ts),
+            "error": _clean_str(raw_row.get("error")),
+            "delay_ms": _parse_int(raw_row.get("delay_ms")),
+            "latency_ms": _parse_int(raw_row.get("latency_ms")),
+        }
+        for col in COLUMNS:
+            if col in INT_COLUMNS:
+                item[col] = _parse_int(raw_row.get(col))
+            else:
+                item[col] = _clean_str(raw_row.get(col))
+
+        # 仅含中文标签列时的兜底反查
+        if not item.get("gemini_level"):
+            lbl = _clean_str(raw_row.get("gemini_label"))
+            if lbl and lbl in _GEM_LABEL_TO_KEY:
+                item["gemini_level"] = _GEM_LABEL_TO_KEY[lbl]
+        if not item.get("yt_translate_status"):
+            lbl = _clean_str(raw_row.get("yt_translate_label"))
+            if lbl and lbl in _YT_LABEL_TO_KEY:
+                item["yt_translate_status"] = _YT_LABEL_TO_KEY[lbl]
+        if not item.get("cf_trace_status"):
+            lbl = _clean_str(raw_row.get("cf_trace_label"))
+            if lbl and lbl in _CF_LABEL_TO_KEY:
+                item["cf_trace_status"] = _CF_LABEL_TO_KEY[lbl]
+        if not item.get("gh_raw_status"):
+            lbl = _clean_str(raw_row.get("gh_raw_label"))
+            if lbl and lbl in _GH_LABEL_TO_KEY:
+                item["gh_raw_status"] = _GH_LABEL_TO_KEY[lbl]
+
+        item["ok"] = _parse_ok(raw_row.get("ok"), item.get("ip"), item.get("error"))
+
+        for jcol in JSON_COLUMNS:
+            jval = _clean_str(raw_row.get(jcol))
+            if jval:
+                try:
+                    json.loads(jval)
+                    item[jcol] = jval
+                except ValueError:
+                    item[jcol] = None
+            else:
+                item[jcol] = None
+
+        rows.append(item)
+
+    if not rows:
+        raise ValueError("CSV 中没有可导入的有效记录")
+    return rows, skipped
 
 
 # ---------------------------------------------------------------------- 定时任务
@@ -230,11 +400,55 @@ class Handler(BaseHTTPRequestHandler):
         store.delete_run(int(self._body()["id"]))
         self._json({"ok": True})
 
+    def api_toggle_run(self, q):
+        body = self._body()
+        if "id" not in body or "enabled" not in body:
+            return self._json({"error": "缺少 id 或 enabled 参数"}, 400)
+        try:
+            run_id = int(body["id"])
+        except (TypeError, ValueError):
+            return self._json({"error": "无效的记录 id"}, 400)
+        enabled = bool(body["enabled"])
+        if not store.set_run_enabled(run_id, enabled):
+            return self._json({"error": f"测试记录 #{run_id} 不存在"}, 404)
+        self._json({"ok": True, "id": run_id, "enabled": enabled})
+
+    def api_toggle_all_runs(self, q):
+        body = self._body()
+        if "enabled" not in body:
+            return self._json({"error": "缺少 enabled 参数"}, 400)
+        enabled = bool(body["enabled"])
+        updated = store.set_all_runs_enabled(enabled)
+        self._json({"ok": True, "enabled": enabled, "updated": updated})
+
+    def api_import_csv(self, q):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json({"error": "无效的 Content-Length"}, 400)
+        if n <= 0:
+            return self._json({"error": "上传的 CSV 文件为空"}, 400)
+        if n > MAX_IMPORT_BYTES:
+            return self._json({"error": f"CSV 文件过大（上限 {MAX_IMPORT_BYTES // (1024 * 1024)} MB）"}, 413)
+        raw = self.rfile.read(n)
+        try:
+            text = _decode_csv_bytes(raw)
+            imported_at = time.time()
+            rows, skipped = _parse_csv_rows(text, imported_at)
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
+        filename = _sanitize_filename(q.get("filename"))
+        note = f"import:{filename}" if filename else "import"
+        res = store.import_run(rows, note=note, imported_at=imported_at)
+        res["skipped"] = skipped
+        res["filename"] = filename or "未命名.csv"
+        self._json(res)
+
     def api_export(self, q):
         run_id = int(q["run_id"]) if q.get("run_id") else None
         rows = store.latest_per_node() if q.get("latest") else store.all_results(run_id)
         cols = ["run_id", "node", "tested_at", "ok", "error", "delay_ms", "latency_ms",
-                *COLUMNS, "gemini_label", "yt_translate_label"]
+                *COLUMNS, "gemini_label", "yt_translate_label", "cf_trace_label", "gh_raw_label"]
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(cols)
@@ -243,6 +457,8 @@ class Handler(BaseHTTPRequestHandler):
             r["tested_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["tested_at"]))
             r["gemini_label"] = gemini.LEVEL_LABELS.get(r.get("gemini_level") or "", "")
             r["yt_translate_label"] = youtube.STATUS_LABELS.get(r.get("yt_translate_status") or "", "")
+            r["cf_trace_label"] = cloudflare.STATUS_LABELS.get(r.get("cf_trace_status") or "", "")
+            r["gh_raw_label"] = github_raw.STATUS_LABELS.get(r.get("gh_raw_status") or "", "")
             w.writerow([r.get(c, "") for c in cols])
         name = f"ipcx_{'latest' if q.get('latest') else ('run' + str(run_id) if run_id else 'all')}.csv"
         # 带 BOM，Excel 直接打开不乱码
@@ -263,6 +479,9 @@ ROUTES = {
     ("POST", "/api/stop"): Handler.api_stop,
     ("POST", "/api/config"): Handler.api_config,
     ("POST", "/api/run/delete"): Handler.api_delete_run,
+    ("POST", "/api/run/toggle"): Handler.api_toggle_run,
+    ("POST", "/api/runs/toggle_all"): Handler.api_toggle_all_runs,
+    ("POST", "/api/import.csv"): Handler.api_import_csv,
 }
 
 

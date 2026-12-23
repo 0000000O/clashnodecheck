@@ -15,10 +15,12 @@
 """
 from __future__ import annotations
 
+import functools
 import gzip
 import http.cookiejar
 import json
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -82,6 +84,24 @@ def normalize_video_id(raw: str | None) -> str:
     return s
 
 
+@functools.lru_cache(maxsize=1)
+def _ssl_context() -> ssl.SSLContext:
+    """构建 TLS 校验上下文：在系统根证书基础上叠加 certifi（若已安装）。"""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(cafile=certifi.where())
+        return ctx
+    except Exception:
+        pass
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        pass
+    return ctx
+
+
 def _build_opener(proxy_url: str | None, with_socs: bool = False):
     """为单次节点检测创建独立 opener（不读取系统代理；仅在需要跳过 GDPR 同意墙时注入 SOCS Cookie）。"""
     jar = http.cookiejar.CookieJar()
@@ -100,6 +120,7 @@ def _build_opener(proxy_url: str | None, with_socs: bool = False):
         urllib.request.ProxyHandler(
             {"http": proxy_url, "https": proxy_url} if proxy_url else {}
         ),
+        urllib.request.HTTPSHandler(context=_ssl_context()),
     ]
     return urllib.request.build_opener(*handlers)
 

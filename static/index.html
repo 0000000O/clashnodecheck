@@ -72,8 +72,16 @@
 
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
-  th { position: sticky; top: -14px; background: var(--bg); cursor: pointer; user-select: none; color: var(--dim); font-weight: 500; z-index: 1; }
-  th.sorted { color: var(--text); }
+  th { position: sticky; top: -14px; background: var(--bg); user-select: none; color: var(--dim); font-weight: 500; z-index: 1; }
+  th:has(> button.th-sort) { padding: 0; }
+  th button.th-sort { display: inline-flex; align-items: center; gap: 4px; width: 100%; min-height: 28px; padding: 6px 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font-weight: inherit; text-align: left; cursor: pointer; }
+  th button.th-sort:hover { color: var(--text); }
+  th[aria-sort] { color: var(--text); }
+  th .sort-icon { font-size: 11px; }
+  th[aria-sort="ascending"] .sort-icon::after { content: '▲'; }
+  th[aria-sort="descending"] .sort-icon::after { content: '▼'; }
+  th button.th-sort:focus-visible, button.tag:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  button.tag { line-height: 1.45; }
   tbody tr:hover { background: var(--panel); }
   td.wrap { white-space: normal; min-width: 160px; }
   .tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
@@ -97,6 +105,35 @@
   .modal .head h3 { margin: 0; font-size: 15px; flex: 1; }
   .modal .content { overflow: auto; padding: 12px 16px; }
   .toast { position: fixed; right: 16px; bottom: 16px; background: var(--panel2); border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; display: none; z-index: 20; }
+  .visually-hidden {
+    position: absolute; clip-path: inset(50%); overflow: hidden;
+    width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap;
+  }
+  .runs-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .run-switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .sw-state { font-size: 12px; color: var(--dim); min-width: 14px; }
+  input.sw-input { accent-color: var(--ok); margin: 0; cursor: pointer; vertical-align: middle; }
+  input.sw-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  input.sw-input:disabled { opacity: .45; cursor: wait; }
+  .no-native-switch input.sw-input {
+    appearance: none; -webkit-appearance: none;
+    position: relative; width: 34px; height: 18px; border-radius: 999px;
+    background: var(--panel2); border: 1px solid #4c5666;
+    transition: background-color .18s, border-color .18s;
+    flex: 0 0 auto;
+  }
+  .no-native-switch input.sw-input::before {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+    border-radius: 50%; background: var(--dim);
+    transition: transform .18s, background-color .18s;
+  }
+  .no-native-switch input.sw-input:checked { background: var(--ok); border-color: var(--ok); }
+  .no-native-switch input.sw-input:checked::before { transform: translateX(16px); background: #fff; }
+  @media (prefers-reduced-motion: reduce) {
+    .no-native-switch input.sw-input, .no-native-switch input.sw-input::before { transition: none; }
+  }
+  tr.run-off td:not(.run-keep) { opacity: .48; }
+  tr.row-disabled { opacity: .62; }
 </style>
 </head>
 <body>
@@ -146,9 +183,9 @@
 
     <section class="view active" id="view-latest">
       <div class="stats" id="stats"></div>
-      <div class="row" style="margin-bottom:10px; max-width: 1280px; flex-wrap: wrap;">
-        <input type="text" id="tableFilter" placeholder="过滤：节点 / IP / 国家 / ISP / ASN / Gemini / YT …" style="min-width:220px">
-        <select id="geminiFilter" style="flex:0 0 auto; width:auto">
+      <search class="row" style="margin-bottom:10px; max-width: 1480px; flex-wrap: wrap;">
+        <input type="text" id="tableFilter" aria-label="过滤表格" placeholder="过滤：节点 / IP / 国家 / ISP / ASN / Gemini / YT / CF / GH …" style="min-width:220px" autocorrect="off" autocapitalize="none" spellcheck="false">
+        <select id="geminiFilter" aria-label="Gemini 支持筛选" style="flex:0 0 auto; width:auto">
           <option value="">Gemini: 全部</option>
           <option value="full">完全支持</option>
           <option value="usable">可用 (含风控/仅网页)</option>
@@ -157,7 +194,7 @@
           <option value="drift">送中 / 地区漂移</option>
           <option value="untested">未检测 Gemini</option>
         </select>
-        <select id="ytFilter" style="flex:0 0 auto; width:auto">
+        <select id="ytFilter" aria-label="YouTube 翻译筛选" style="flex:0 0 auto; width:auto">
           <option value="">YT 翻译: 全部</option>
           <option value="ok">可用</option>
           <option value="rate_limited">429 限流</option>
@@ -166,11 +203,30 @@
           <option value="fail">不可用 (限流/拦截/失败)</option>
           <option value="untested">未检测 YT</option>
         </select>
+        <select id="cfFilter" aria-label="Cloudflare Trace 筛选" style="flex:0 0 auto; width:auto">
+          <option value="">CF Trace: 全部</option>
+          <option value="ok">可用</option>
+          <option value="warp">已启用 WARP</option>
+          <option value="ip_diff">出口 IP 与 ip.cx 不同</option>
+          <option value="fail">不可用 (拦截/失败)</option>
+          <option value="untested">未检测 CF</option>
+        </select>
+        <select id="ghFilter" aria-label="GitHub Raw 筛选" style="flex:0 0 auto; width:auto">
+          <option value="">GH Raw: 全部</option>
+          <option value="ok">可用</option>
+          <option value="rate_limited">429 限流</option>
+          <option value="blocked">被拦截</option>
+          <option value="error">检测失败</option>
+          <option value="fail">不可用 (限流/拦截/失败)</option>
+          <option value="untested">未检测 GH</option>
+        </select>
         <label style="flex:0 0 auto" class="dim"><input type="checkbox" id="onlyOk"> 只看成功</label>
         <label style="flex:0 0 auto" class="dim"><input type="checkbox" id="onlyDup"> 只看共用 IP</label>
-        <button onclick="location.href='/api/export.csv?latest=1'">导出 CSV（最新）</button>
-        <button onclick="location.href='/api/export.csv'">导出 CSV（全部历史）</button>
-      </div>
+        <button type="button" id="btnImportCsv">导入 CSV</button>
+        <input type="file" id="csvFileInput" accept=".csv,text/csv" class="visually-hidden" tabindex="-1" aria-hidden="true">
+        <button type="button" id="btnExportLatest">导出 CSV（最新）</button>
+        <button type="button" id="btnExportAll">导出 CSV（全部历史）</button>
+      </search>
       <table>
         <thead><tr id="latestHead"></tr></thead>
         <tbody id="latestBody"></tbody>
@@ -178,8 +234,14 @@
     </section>
 
     <section class="view" id="view-runs">
+      <div class="runs-bar">
+        <span class="dim" id="runsSummary">加载中…</span>
+        <span class="spacer"></span>
+        <button type="button" class="sm" id="btnRunsEnableAll" disabled>全部开启</button>
+        <button type="button" class="sm" id="btnRunsDisableAll" disabled>全部关闭</button>
+      </div>
       <table>
-        <thead><tr><th>#</th><th>开始</th><th>耗时</th><th>触发</th><th>节点数</th><th>成功</th><th>失败</th><th>备注</th><th></th></tr></thead>
+        <thead><tr><th>启用</th><th>#</th><th>开始</th><th>耗时</th><th>触发</th><th>节点数</th><th>成功</th><th>失败</th><th>备注</th><th>操作</th></tr></thead>
         <tbody id="runsBody"></tbody>
       </table>
     </section>
@@ -190,24 +252,27 @@
       <div class="note">
         原理：Clash 同一时刻一个策略组只能选一个节点，所以测试是<b>串行</b>的——临时切到 <b>global</b> 模式，
         逐个把 <b>GLOBAL</b> 组切到各节点，经 Clash 混合端口并发执行 https://ip.cx/ 出口解析、
-        <b>Gemini 支持程度检测</b>（网页版 / Google 地区 / 风控 / AI Studio / API）及
-        <b>YouTube 自动字幕翻译检测</b>（实时拉取 ASR 轨探测简体中文翻译是否 429 限流）。
+        <b>YouTube 自动字幕翻译检测</b>、<b>Cloudflare Trace 检测</b>（one.one.one.one/cdn-cgi/trace）、
+        <b>GitHub Raw 检测</b>（raw.githubusercontent.com），并错峰执行
+        <b>Gemini 支持程度检测</b>（网页版 / Google 地区 / 风控 / AI Studio / API）。
         测试期间本机其它走 Clash 的流量也会跟着换节点，<b>结束后自动恢复</b>原模式和原选中节点。
         数据保存在程序目录下的 <span class="mono">ipcx_records.db</span>（SQLite）。
       </div>
-      <div class="form" id="cfgForm"></div>
-      <div style="margin-top:16px"><button class="primary" id="btnSaveCfg">保存设置</button></div>
+      <form id="cfgFormWrap">
+        <div class="form" id="cfgForm"></div>
+        <div style="margin-top:16px"><button type="submit" class="primary" id="btnSaveCfg">保存设置</button></div>
+      </form>
     </section>
   </main>
 </div>
 
-<div class="modal" id="modal">
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div class="box">
-    <div class="head"><h3 id="modalTitle"></h3><button id="modalClose">关闭</button></div>
+    <div class="head"><h3 id="modalTitle"></h3><button type="button" id="modalClose">关闭</button></div>
     <div class="content" id="modalContent"></div>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 'use strict';
@@ -228,8 +293,11 @@ function toast(msg, ms = 2500) {
   clearTimeout(toast._t); toast._t = setTimeout(() => t.style.display = 'none', ms);
 }
 
+const COLLATOR = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+const NATIVE_SWITCH = 'switch' in HTMLInputElement.prototype;
+if (!NATIVE_SWITCH) document.documentElement.classList.add('no-native-switch');
 const S = {
-  overview: null, nodes: [], groups: {}, latest: {}, selected: new Set(JSON.parse(localStorage.getItem('ipcx_sel') || '[]')),
+  overview: null, nodes: [], groups: {}, latest: {}, runs: [], selected: new Set(JSON.parse(localStorage.getItem('ipcx_sel') || '[]')),
   status: null, lastDone: -1, sortKey: 'node_idx', sortDir: 1, gemCache: new Map(), modalPrev: null,
 };
 const saveSel = () => localStorage.setItem('ipcx_sel', JSON.stringify([...S.selected]));
@@ -299,7 +367,7 @@ function geminiCell(r) {
     apiPart = ` <span class="tag warn" title="设置的 Gemini API Key 无效">Key无效</span>`;
   else if (r.gemini_api === 'quota')
     apiPart = ` <span class="tag warn" title="API 地区放行，但 Key 触发配额限制">配额满</span>`;
-  return `<span class="tag ${m.cls} clickable" data-gem="${esc(key)}" title="${esc(gemSummaryText(r))}">${m.label}</span>${regionPart}${driftPart}${apiPart}`;
+  return `<button type="button" class="tag ${m.cls} clickable" data-gem="${esc(key)}" title="${esc(gemSummaryText(r))}">${m.label}</button>${regionPart}${driftPart}${apiPart}`;
 }
 function showGeminiDetail(key) {
   const r = S.gemCache.get(key);
@@ -372,7 +440,7 @@ function ytCell(r) {
   const code = r.yt_translate_code;
   const codePart = (r.yt_translate_status !== 'ok' && r.yt_translate_status !== 'rate_limited' && code)
     ? ` <span class="dim mono">${esc(code)}</span>` : '';
-  return `<span class="tag ${m.cls} clickable" data-yt="${esc(key)}" title="${esc(ytSummaryText(r))}">${m.label}</span>${codePart}`;
+  return `<button type="button" class="tag ${m.cls} clickable" data-yt="${esc(key)}" title="${esc(ytSummaryText(r))}">${m.label}</button>${codePart}`;
 }
 function showYtDetail(key) {
   const r = S.gemCache.get(key);
@@ -405,6 +473,168 @@ function showYtDetail(key) {
   </tbody></table>`;
   const summary = r.yt_translate_detail ? `<div style="margin-top:10px" class="dim">结论说明：${esc(r.yt_translate_detail)}</div>` : '';
   openModal(`YouTube 字幕翻译详情：${r.node}`, (backBtn ? `<div style="margin-bottom:10px">${backBtn}</div>` : '') + meta + tbl + summary, true);
+}
+
+/* ---------------------------------------------------------------- Cloudflare Trace 辅助 */
+const CF_META = {
+  ok:      { label: '可用',   cls: 'ok',  rank: 3 },
+  blocked: { label: '被拦截', cls: 'bad', rank: 2 },
+  error:   { label: '失败',   cls: '',    rank: 1 },
+};
+function parseCf(r) {
+  if (!r || !r.cf_trace_json) return null;
+  if (r._cf_parsed !== undefined) return r._cf_parsed;
+  try { r._cf_parsed = JSON.parse(r.cf_trace_json); } catch { r._cf_parsed = null; }
+  return r._cf_parsed;
+}
+function cfIpDiff(r) {
+  return Boolean(r?.cf_trace_ip && r?.ip && r.cf_trace_ip !== r.ip);
+}
+function cfWarpOn(r) {
+  const w = String(r?.cf_trace_warp || '').toLowerCase();
+  return Boolean(w && w !== 'off');
+}
+function cfSummaryText(r) {
+  const m = CF_META[r?.cf_trace_status];
+  if (!m) return '';
+  const d = parseCf(r);
+  const lines = [`Cloudflare Trace: ${m.label}`];
+  if (r.cf_trace_colo || r.cf_trace_loc) lines.push(`机房/地区: ${r.cf_trace_colo || '-'} / ${r.cf_trace_loc || '-'}`);
+  if (r.cf_trace_ip) {
+    const ver = r.cf_trace_ip.includes(':') ? 'IPv6' : 'IPv4';
+    lines.push(`CF 出口 IP: ${r.cf_trace_ip} (${ver})` + (cfIpDiff(r) ? ` ≠ ip.cx (${r.ip})` : ''));
+  }
+  if (r.cf_trace_warp) lines.push(`WARP: ${r.cf_trace_warp}`);
+  if (d?.tls || d?.http) lines.push(`协议: ${[d.http, d.tls, d.kex].filter(Boolean).join(' · ')}`);
+  if (r.cf_trace_detail && r.cf_trace_status !== 'ok') lines.push(`说明: ${r.cf_trace_detail}`);
+  if (r.cf_trace_ms != null) lines.push(`耗时: ${r.cf_trace_ms}ms`);
+  lines.push('点击查看详细 trace 字段');
+  return lines.join('\n');
+}
+function cfCell(r) {
+  const m = CF_META[r?.cf_trace_status];
+  if (!m) return '<span class="dim">—</span>';
+  const key = String(r.id ?? `${r.node}@${r.tested_at ?? ''}`);
+  S.gemCache.set(key, r);
+  const d = parseCf(r);
+  if (r.cf_trace_status === 'ok') {
+    const btnText = r.cf_trace_colo ? `${m.label} · ${r.cf_trace_colo}` : m.label;
+    const msPart = r.cf_trace_ms != null ? ` <span class="dim mono">${r.cf_trace_ms}ms</span>` : '';
+    const warpPart = cfWarpOn(r)
+      ? ` <span class="tag warn" title="Cloudflare WARP=${esc(r.cf_trace_warp)}">WARP</span>` : '';
+    let diffPart = '';
+    if (cfIpDiff(r)) {
+      const isV6 = r.cf_trace_ip.includes(':');
+      diffPart = ` <span class="tag warn" title="CF 出口 ${esc(r.cf_trace_ip)} 与 ip.cx ${esc(r.ip)} 不同">${isV6 ? 'IPv6' : '异IP'}</span>`;
+    }
+    return `<button type="button" class="tag ok clickable" data-cf="${esc(key)}" title="${esc(cfSummaryText(r))}">${esc(btnText)}</button>${msPart}${warpPart}${diffPart}`;
+  }
+  const code = d?.http_status;
+  const codePart = code ? ` <span class="dim mono">${esc(code)}</span>` : '';
+  return `<button type="button" class="tag ${m.cls} clickable" data-cf="${esc(key)}" title="${esc(cfSummaryText(r))}">${m.label}</button>${codePart}`;
+}
+function showCfDetail(key) {
+  const r = S.gemCache.get(key);
+  if (!r) return;
+  const m = CF_META[r.cf_trace_status] || { label: r.cf_trace_status || '未知', cls: '' };
+  const d = parseCf(r) || {};
+  const fromModal = $('#modal').classList.contains('show');
+  const backBtn = fromModal
+    ? `<button type="button" class="sm" id="modalBackBtn" style="margin-right:8px">← 返回</button>` : '';
+  const ipDiff = cfIpDiff(r);
+  const locDiff = r.cf_trace_loc && r.country_code && r.cf_trace_loc !== r.country_code;
+  const meta = `<div class="gem-meta">
+    <div>检测结果：<span class="tag ${m.cls}">${esc(m.label)}</span></div>
+    <div>HTTP 状态：<span class="mono">${d.http_status ? 'HTTP ' + d.http_status : '—'}</span></div>
+    <div>边缘机房 (colo)：<span class="mono">${esc(r.cf_trace_colo || '—')}</span></div>
+    <div>CF 地区 (loc)：<span class="mono">${esc(r.cf_trace_loc || '—')}</span>${locDiff ? ` <span class="tag warn">ip.cx:${esc(r.country_code)}</span>` : ''}</div>
+    <div>WARP：<span class="tag ${cfWarpOn(r) ? 'warn' : ''}">${esc(r.cf_trace_warp || '—')}</span></div>
+    <div>CF 出口 IP：<span class="mono">${esc(r.cf_trace_ip || '—')}</span>${ipDiff ? ` <span class="tag warn">≠ ip.cx (${esc(r.ip)})</span>` : ''}</div>
+    <div>耗时：<span class="mono">${r.cf_trace_ms != null ? r.cf_trace_ms + 'ms' : '—'}</span></div>
+    <div>测试时间：<span class="dim">${fmtTime(r.tested_at)}</span></div>
+  </div>`;
+  const fields = d.fields && typeof d.fields === 'object' ? Object.entries(d.fields) : [];
+  const tbl = fields.length
+    ? `<table><thead><tr><th>Trace 字段</th><th>值</th></tr></thead><tbody>${fields.map(([k, v]) =>
+        `<tr><td class="mono"><b>${esc(k)}</b></td><td class="mono wrap">${esc(v)}</td></tr>`).join('')}</tbody></table>`
+    : `<div class="dim">未获取到有效 trace 字段。</div>`;
+  const urlLine = d.url ? `<div style="margin-top:10px" class="dim">探测 URL：<span class="mono">${esc(d.url)}</span></div>` : '';
+  const summary = r.cf_trace_detail ? `<div style="margin-top:6px" class="dim">结论说明：${esc(r.cf_trace_detail)}</div>` : '';
+  openModal(`Cloudflare Trace 详情：${r.node}`, (backBtn ? `<div style="margin-bottom:10px">${backBtn}</div>` : '') + meta + tbl + urlLine + summary, true);
+}
+
+/* ---------------------------------------------------------------- GitHub Raw 辅助 */
+const GH_META = {
+  ok:           { label: '可用',     cls: 'ok',   rank: 4 },
+  rate_limited: { label: '429 限流', cls: 'warn', rank: 3 },
+  blocked:      { label: '被拦截',   cls: 'bad',  rank: 2 },
+  error:        { label: '失败',     cls: '',     rank: 1 },
+};
+function parseGh(r) {
+  if (!r || !r.gh_raw_json) return null;
+  if (r._gh_parsed !== undefined) return r._gh_parsed;
+  try { r._gh_parsed = JSON.parse(r.gh_raw_json); } catch { r._gh_parsed = null; }
+  return r._gh_parsed;
+}
+function ghSummaryText(r) {
+  const m = GH_META[r?.gh_raw_status];
+  if (!m) return '';
+  const d = parseGh(r);
+  const code = r.gh_raw_code ? ` (HTTP ${r.gh_raw_code})` : '';
+  const lines = [`GitHub Raw: ${m.label}${code}`];
+  if (r.gh_raw_pop) lines.push(`Fastly POP: ${r.gh_raw_pop}${d?.served_by ? ' (' + d.served_by + ')' : ''}`);
+  if (d?.x_cache) lines.push(`缓存: ${d.x_cache}`);
+  if (d?.body_len != null) lines.push(`响应体: ${d.body_len}B`);
+  if (r.gh_raw_detail) lines.push(`说明: ${r.gh_raw_detail}`);
+  if (r.gh_raw_ms != null) lines.push(`耗时: ${r.gh_raw_ms}ms`);
+  lines.push('点击查看详细探测结果');
+  return lines.join('\n');
+}
+function ghCell(r) {
+  const m = GH_META[r?.gh_raw_status];
+  if (!m) return '<span class="dim">—</span>';
+  const key = String(r.id ?? `${r.node}@${r.tested_at ?? ''}`);
+  S.gemCache.set(key, r);
+  if (r.gh_raw_status === 'ok') {
+    const btnText = r.gh_raw_pop ? `${m.label} · ${r.gh_raw_pop}` : m.label;
+    const msPart = r.gh_raw_ms != null ? ` <span class="dim mono">${r.gh_raw_ms}ms</span>` : '';
+    return `<button type="button" class="tag ok clickable" data-gh="${esc(key)}" title="${esc(ghSummaryText(r))}">${esc(btnText)}</button>${msPart}`;
+  }
+  const code = r.gh_raw_code;
+  const codePart = (r.gh_raw_status !== 'rate_limited' && code)
+    ? ` <span class="dim mono">${esc(code)}</span>` : '';
+  return `<button type="button" class="tag ${m.cls} clickable" data-gh="${esc(key)}" title="${esc(ghSummaryText(r))}">${m.label}</button>${codePart}`;
+}
+function showGhDetail(key) {
+  const r = S.gemCache.get(key);
+  if (!r) return;
+  const m = GH_META[r.gh_raw_status] || { label: r.gh_raw_status || '未知', cls: '' };
+  const d = parseGh(r) || {};
+  const fromModal = $('#modal').classList.contains('show');
+  const backBtn = fromModal
+    ? `<button type="button" class="sm" id="modalBackBtn" style="margin-right:8px">← 返回</button>` : '';
+  const meta = `<div class="gem-meta">
+    <div>检测结果：<span class="tag ${m.cls}">${esc(m.label)}</span></div>
+    <div>HTTP 状态：<span class="mono">${r.gh_raw_code ? 'HTTP ' + r.gh_raw_code : '—'}</span></div>
+    <div>Fastly POP：<span class="mono">${esc(r.gh_raw_pop || '—')}</span></div>
+    <div>缓存状态：<span class="mono">${esc(d.x_cache || '—')}</span></div>
+    <div>响应体积：<span class="mono">${d.body_len != null ? d.body_len + 'B' : '—'}</span></div>
+    <div>耗时：<span class="mono">${r.gh_raw_ms != null ? r.gh_raw_ms + 'ms' : '—'}</span></div>
+    <div>测试时间：<span class="dim">${fmtTime(r.tested_at)}</span></div>
+  </div>`;
+  const rows = [
+    ['请求 URL', d.url || '—'],
+    ['最终 URL', d.final_url || '—'],
+    ['x-served-by', d.served_by || '—'],
+    ['x-cache / hits', [d.x_cache, d.x_cache_hits].filter(Boolean).join(' / ') || '—'],
+    ['Content-Type', d.content_type || '—'],
+    ['Via', d.via || '—'],
+    ['ETag', d.etag || '—'],
+  ];
+  const tbl = `<table><thead><tr><th>项目</th><th>值</th></tr></thead><tbody>${rows.map(([k, v]) =>
+    `<tr><td><b>${esc(k)}</b></td><td class="mono wrap">${esc(v)}</td></tr>`).join('')}</tbody></table>`;
+  const summary = r.gh_raw_detail ? `<div style="margin-top:10px" class="dim">结论说明：${esc(r.gh_raw_detail)}</div>` : '';
+  openModal(`GitHub Raw 详情：${r.node}`, (backBtn ? `<div style="margin-bottom:10px">${backBtn}</div>` : '') + meta + tbl + summary, true);
 }
 
 /* ---------------------------------------------------------------- 节点列表 */
@@ -444,7 +674,8 @@ $('#selFail').onclick = () => { S.selected.clear(); visibleNodes().forEach(n => 
 
 /* ---------------------------------------------------------------- 最新结果表 */
 const COLS = [
-  ['node_idx', '节点'], ['ip', '出口 IP'], ['country', '国家/地区'], ['gemini_rank', 'Gemini 支持'], ['yt_rank', 'YT 翻译'],
+  ['node_idx', '节点'], ['ip', '出口 IP'], ['country', '国家/地区'],
+  ['gemini_rank', 'Gemini 支持'], ['yt_rank', 'YT 翻译'], ['cf_rank', 'CF Trace'], ['gh_rank', 'GH Raw'],
   ['city', '城市'], ['ip_type', 'IP 类型'], ['isp', 'ISP / 组织'], ['asn', 'ASN'], ['score', '评分'],
   ['proxy_status', '代理'], ['threat', '威胁'], ['delay_ms', '延迟'], ['latency_ms', 'ip.cx 耗时'],
   ['tests', '次数'], ['tested_at', '测试时间'],
@@ -466,6 +697,8 @@ function renderLatest() {
     node_idx: idx.has(r.node) ? idx.get(r.node) : 1e9,
     gemini_rank: r.gemini_level ? (GEM_META[r.gemini_level]?.rank ?? 0) : null,
     yt_rank: r.yt_translate_status ? (YT_META[r.yt_translate_status]?.rank ?? 0) : null,
+    cf_rank: r.cf_trace_status ? (CF_META[r.cf_trace_status]?.rank ?? 0) : null,
+    gh_rank: r.gh_raw_status ? (GH_META[r.gh_raw_status]?.rank ?? 0) : null,
   }));
   const ipCount = {};
   rows.forEach(r => { if (r.ok && r.ip) ipCount[r.ip] = (ipCount[r.ip] || 0) + 1; });
@@ -483,6 +716,11 @@ function renderLatest() {
   const ytRows = rows.filter(r => r.yt_translate_status);
   const ytOk = ytRows.filter(r => r.yt_translate_status === 'ok').length;
   const yt429 = ytRows.filter(r => r.yt_translate_status === 'rate_limited').length;
+  const cfRows = rows.filter(r => r.cf_trace_status);
+  const cfOk = cfRows.filter(r => r.cf_trace_status === 'ok').length;
+  const cfWarpCnt = cfRows.filter(r => cfWarpOn(r)).length;
+  const ghRows = rows.filter(r => r.gh_raw_status);
+  const ghOk = ghRows.filter(r => r.gh_raw_status === 'ok').length;
   const statItems = [
     [S.nodes.length, '节点总数'], [rows.length, '已测节点'], [ok.length, '最近一次成功'],
     [rows.length - ok.length, '最近一次失败'], [Object.keys(ipCount).length, '不同出口 IP'],
@@ -491,9 +729,12 @@ function renderLatest() {
     [gemRows.length ? `${gemFull}/${gemRows.length}` : '—', 'Gemini 完全支持'],
     [gemRows.length ? `${gemUsable}/${gemRows.length}` : '—', 'Gemini 可用'],
     [ytRows.length ? `${ytOk}/${ytRows.length}` : '—', 'YT 翻译可用'],
+    [cfRows.length ? `${cfOk}/${cfRows.length}` : '—', 'CF Trace 可用'],
+    [ghRows.length ? `${ghOk}/${ghRows.length}` : '—', 'GH Raw 可用'],
   ];
   if (yt429 > 0) statItems.push([yt429, 'YT 429 限流']);
   if (gemDriftCnt > 0) statItems.push([gemDriftCnt, 'Google 地区漂移']);
+  if (cfWarpCnt > 0) statItems.push([cfWarpCnt, 'CF WARP 节点']);
   $('#stats').innerHTML = statItems.map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('');
 
   const kw = $('#tableFilter').value.trim().toLowerCase();
@@ -501,8 +742,12 @@ function renderLatest() {
     const gm = GEM_META[r.gemini_level]?.label || '';
     const dr = gemDrift(r)?.text || '';
     const ytLbl = YT_META[r.yt_translate_status]?.label || '';
+    const cfLbl = CF_META[r.cf_trace_status]?.label || '';
+    const ghLbl = GH_META[r.gh_raw_status]?.label || '';
     return [r.node, r.ip, r.country, r.city, r.isp, r.org, r.asn, r.ip_type, r.error, r.country_code,
-      r.gemini_level, r.gemini_region, gm, dr, r.yt_translate_status, r.yt_translate_code, r.yt_translate_detail, ytLbl]
+      r.gemini_level, r.gemini_region, gm, dr, r.yt_translate_status, r.yt_translate_code, r.yt_translate_detail, ytLbl,
+      r.cf_trace_status, r.cf_trace_ip, r.cf_trace_colo, r.cf_trace_loc, r.cf_trace_warp, r.cf_trace_detail, cfLbl,
+      r.gh_raw_status, r.gh_raw_code, r.gh_raw_pop, r.gh_raw_detail, ghLbl]
       .some(v => String(v || '').toLowerCase().includes(kw));
   });
   const gf = $('#geminiFilter').value;
@@ -521,6 +766,21 @@ function renderLatest() {
   else if (yf === 'fail') rows = rows.filter(r => r.yt_translate_status && r.yt_translate_status !== 'ok');
   else if (yf === 'untested') rows = rows.filter(r => !r.yt_translate_status);
 
+  const cf = $('#cfFilter').value;
+  if (cf === 'ok') rows = rows.filter(r => r.cf_trace_status === 'ok');
+  else if (cf === 'warp') rows = rows.filter(r => cfWarpOn(r));
+  else if (cf === 'ip_diff') rows = rows.filter(r => cfIpDiff(r));
+  else if (cf === 'fail') rows = rows.filter(r => r.cf_trace_status && r.cf_trace_status !== 'ok');
+  else if (cf === 'untested') rows = rows.filter(r => !r.cf_trace_status);
+
+  const gh = $('#ghFilter').value;
+  if (gh === 'ok') rows = rows.filter(r => r.gh_raw_status === 'ok');
+  else if (gh === 'rate_limited') rows = rows.filter(r => r.gh_raw_status === 'rate_limited');
+  else if (gh === 'blocked') rows = rows.filter(r => r.gh_raw_status === 'blocked');
+  else if (gh === 'error') rows = rows.filter(r => r.gh_raw_status === 'error');
+  else if (gh === 'fail') rows = rows.filter(r => r.gh_raw_status && r.gh_raw_status !== 'ok');
+  else if (gh === 'untested') rows = rows.filter(r => !r.gh_raw_status);
+
   if ($('#onlyOk').checked) rows = rows.filter(r => r.ok);
   if ($('#onlyDup').checked) rows = rows.filter(r => r.ok && ipCount[r.ip] > 1);
 
@@ -530,15 +790,22 @@ function renderLatest() {
     const xe = x == null || x === '', ye = y == null || y === '';
     if (xe && ye) return 0; if (xe) return 1; if (ye) return -1;
     if (typeof x === 'number' && typeof y === 'number') return (x - y) * d;
-    return String(x).localeCompare(String(y), 'zh-CN', { numeric: true }) * d;
+    return COLLATOR.compare(String(x), String(y)) * d;
   });
 
-  $('#latestHead').innerHTML = COLS.map(([key, label]) =>
-    `<th data-k="${key}" class="${key === k ? 'sorted' : ''}">${label}${key === k ? (d > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('');
+  $('#latestHead').innerHTML = COLS.map(([key, label]) => {
+    const sortAttr = key === k ? ` aria-sort="${d > 0 ? 'ascending' : 'descending'}"` : '';
+    return `<th scope="col"${sortAttr}><button type="button" class="th-sort" data-k="${key}" aria-description="Sortable">${label}<span class="sort-icon" aria-hidden="true"></span></button></th>`;
+  }).join('');
 
+  const emptyMsg = Object.keys(S.latest).length > 0
+    ? '没有符合当前筛选条件的结果'
+    : (S.runs.length > 0 && S.runs.every(r => !r.enabled))
+      ? '当前所有测试记录均已关闭，可在「测试记录」页重新开启'
+      : '还没有数据，左侧选择节点后点「测试」，或点击上方「导入 CSV」';
   $('#latestBody').innerHTML = rows.map(r => {
     if (!r.ok) return `<tr><td><span class="link" data-hist="${esc(r.node)}">${esc(r.node)}</span></td>
-      <td colspan="${COLS.length - 3}"><span class="tag bad">失败</span> <span class="dim">${esc(r.error)}</span>${r.gemini_level ? ` &nbsp;·&nbsp; Gemini：${geminiCell(r)}` : ''}${r.yt_translate_status ? ` &nbsp;·&nbsp; YT翻译：${ytCell(r)}` : ''}</td>
+      <td colspan="${COLS.length - 3}"><span class="tag bad">失败</span> <span class="dim">${esc(r.error)}</span>${r.gemini_level ? ` &nbsp;·&nbsp; Gemini：${geminiCell(r)}` : ''}${r.yt_translate_status ? ` &nbsp;·&nbsp; YT翻译：${ytCell(r)}` : ''}${r.cf_trace_status ? ` &nbsp;·&nbsp; CF：${cfCell(r)}` : ''}${r.gh_raw_status ? ` &nbsp;·&nbsp; GH Raw：${ghCell(r)}` : ''}</td>
       <td class="mono">${r.tests ?? ''}</td><td class="dim">${fmtTime(r.tested_at)}</td></tr>`;
     const dup = ipCount[r.ip] > 1 ? ` <span class="tag warn" title="有 ${ipCount[r.ip]} 个节点是这个出口">×${ipCount[r.ip]}</span>` : '';
     const chg = r.prev_ip && r.prev_ip !== r.ip ? ` <span class="tag" title="上次：${esc(r.prev_ip)}">变</span>` : '';
@@ -548,6 +815,8 @@ function renderLatest() {
       <td>${esc(r.flag || '')} ${esc(r.country || '')} <span class="dim mono">${esc(r.country_code || '')}</span></td>
       <td>${geminiCell(r)}</td>
       <td>${ytCell(r)}</td>
+      <td>${cfCell(r)}</td>
+      <td>${ghCell(r)}</td>
       <td>${esc([r.region, r.city].filter((v, i, a) => v && a.indexOf(v) === i).join(' · '))}</td>
       <td>${tagFor(r.ip_type, ['住宅', '家庭', '移动', '宽带'], ['数据中心', '机房', '托管'])}</td>
       <td class="wrap">${esc(r.isp || '')}${r.org && r.org !== r.isp ? `<br><span class="dim">${esc(r.org)}</span>` : ''}</td>
@@ -559,14 +828,47 @@ function renderLatest() {
       <td class="mono">${r.latency_ms != null ? r.latency_ms + 'ms' : ''}</td>
       <td class="mono">${r.tests ?? ''}${r.distinct_ips > 1 ? ` <span class="dim" title="历史上出现过的不同 IP 数">(${r.distinct_ips}IP)</span>` : ''}</td>
       <td class="dim">${fmtTime(r.tested_at)}</td></tr>`;
-  }).join('') || `<tr><td colspan="${COLS.length}" class="dim">还没有数据，左侧选择节点后点「测试」</td></tr>`;
+  }).join('') || `<tr><td colspan="${COLS.length}" class="dim">${emptyMsg}</td></tr>`;
 }
 $('#latestHead').addEventListener('click', (e) => {
-  const k = e.target.closest('th')?.dataset.k; if (!k) return;
-  S.sortDir = S.sortKey === k ? -S.sortDir : (k === 'gemini_rank' || k === 'yt_rank' ? -1 : 1); S.sortKey = k; renderLatest();
+  const btn = e.target.closest('button.th-sort'); if (!btn) return;
+  const k = btn.dataset.k;
+  S.sortDir = S.sortKey === k ? -S.sortDir : (['gemini_rank', 'yt_rank', 'cf_rank', 'gh_rank'].includes(k) ? -1 : 1);
+  S.sortKey = k; renderLatest();
+  $(`#latestHead button.th-sort[data-k="${k}"]`)?.focus();
 });
 ['#tableFilter', '#onlyOk', '#onlyDup'].forEach(s => $(s).addEventListener('input', renderLatest));
-['#geminiFilter', '#ytFilter'].forEach(s => $(s).addEventListener('change', renderLatest));
+['#geminiFilter', '#ytFilter', '#cfFilter', '#ghFilter'].forEach(s => $(s).addEventListener('change', renderLatest));
+$('#btnExportLatest').addEventListener('click', () => { location.href = '/api/export.csv?latest=1'; });
+$('#btnExportAll').addEventListener('click', () => { location.href = '/api/export.csv'; });
+$('#btnImportCsv').addEventListener('click', () => { $('#csvFileInput').click(); });
+$('#csvFileInput').addEventListener('change', async (e) => {
+  const inp = e.target;
+  const file = inp.files?.[0];
+  inp.value = '';
+  if (!file) return;
+  const btn = $('#btnImportCsv');
+  btn.disabled = true;
+  btn.textContent = '导入中…';
+  try {
+    const r = await fetch('/api/import.csv?filename=' + encodeURIComponent(file.name), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+      body: file,
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    await loadRuns();
+    await loadLatest();
+    const skipPart = j.skipped ? `，跳过空行 ${j.skipped}` : '';
+    toast(`已导入 ${j.filename}（记录 #${j.run_id}：共 ${j.total} 条，成功 ${j.ok}，失败 ${j.fail}${skipPart}）`, 4500);
+  } catch (err) {
+    toast('导入失败：' + err.message, 4500);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '导入 CSV';
+  }
+});
 document.body.addEventListener('click', (e) => {
   if (e.target.id === 'modalBackBtn' && S.modalPrev) {
     const prev = S.modalPrev; S.modalPrev = null;
@@ -574,25 +876,37 @@ document.body.addEventListener('click', (e) => {
   }
   const g = e.target.closest('[data-gem]'); if (g) return showGeminiDetail(g.dataset.gem);
   const y = e.target.closest('[data-yt]'); if (y) return showYtDetail(y.dataset.yt);
+  const cf = e.target.closest('[data-cf]'); if (cf) return showCfDetail(cf.dataset.cf);
+  const gh = e.target.closest('[data-gh]'); if (gh) return showGhDetail(gh.dataset.gh);
   const h = e.target.closest('[data-hist]'); if (h) return showHistory(h.dataset.hist);
   const i = e.target.closest('[data-ip]'); if (i) return showIp(i.dataset.ip);
   const r = e.target.closest('[data-run]'); if (r) return showRun(+r.dataset.run);
+  const exp = e.target.closest('[data-exportrun]'); if (exp) { location.href = '/api/export.csv?run_id=' + encodeURIComponent(exp.dataset.exportrun); return; }
   const del = e.target.closest('[data-delrun]');
   if (del && confirm(`删除第 ${del.dataset.delrun} 次测试及其全部结果？`))
-    api('/api/run/delete', { id: +del.dataset.delrun }).then(() => { loadRuns(); loadLatest(); });
+    api('/api/run/delete', { id: +del.dataset.delrun }).then(() => loadRuns().then(loadLatest));
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#modal').classList.contains('show')) {
+    S.modalPrev = null; $('#modal').classList.remove('show');
+  }
 });
 
 /* ---------------------------------------------------------------- 弹窗：历史 */
-function resultTable(rows, showNode) {
-  return `<table><thead><tr>${showNode ? '<th>节点</th>' : ''}<th>时间</th><th>结果</th><th>IP</th><th>位置</th><th>Gemini</th><th>YT 翻译</th><th>类型</th>
-    <th>ISP</th><th>ASN</th><th>评分</th><th>代理</th><th>威胁</th><th>延迟</th></tr></thead><tbody>${rows.map(r => `<tr>
+function resultTable(rows, showNode, markDisabled = true) {
+  return `<table><thead><tr>${showNode ? '<th>节点</th>' : ''}<th>时间</th><th>结果</th><th>IP</th><th>位置</th><th>Gemini</th><th>YT 翻译</th><th>CF Trace</th><th>GH Raw</th><th>类型</th>
+    <th>ISP</th><th>ASN</th><th>评分</th><th>代理</th><th>威胁</th><th>延迟</th></tr></thead><tbody>${rows.map(r => {
+    const off = markDisabled && r.run_enabled === 0;
+    const offBadge = off ? ' <span class="tag" title="所属测试记录已关闭，不计入最新结果">已关闭</span>' : '';
+    return `<tr${off ? ' class="row-disabled"' : ''}>
     ${showNode ? `<td><span class="link" data-hist="${esc(r.node)}">${esc(r.node)}</span></td>` : ''}
-    <td class="dim">${fmtTime(r.tested_at)}</td>
+    <td class="dim">${fmtTime(r.tested_at)}${offBadge}</td>
     <td>${r.ok ? '<span class="tag ok">成功</span>' : `<span class="tag bad" title="${esc(r.error)}">失败</span>`}</td>
     ${r.ok ? `<td class="mono">${esc(r.ip)}</td><td>${esc(r.flag || '')} ${esc(r.country || '')} ${esc(r.city || '')}</td>
-    <td>${geminiCell(r)}</td><td>${ytCell(r)}</td><td>${esc(r.ip_type || '')}</td><td>${esc(r.isp || '')}</td><td class="mono">${esc(r.asn || '')}</td><td>${scoreCell(r.score)}</td>
+    <td>${geminiCell(r)}</td><td>${ytCell(r)}</td><td>${cfCell(r)}</td><td>${ghCell(r)}</td><td>${esc(r.ip_type || '')}</td><td>${esc(r.isp || '')}</td><td class="mono">${esc(r.asn || '')}</td><td>${scoreCell(r.score)}</td>
     <td>${esc(r.proxy_status || '')}</td><td>${esc(r.threat || '')}</td><td class="mono">${r.delay_ms ?? ''}</td>`
-    : `<td colspan="11" class="dim">${esc(r.error)}${r.gemini_level ? ` &nbsp;·&nbsp; Gemini：${geminiCell(r)}` : ''}${r.yt_translate_status ? ` &nbsp;·&nbsp; YT翻译：${ytCell(r)}` : ''}</td>`}</tr>`).join('')}</tbody></table>`;
+    : `<td colspan="13" class="dim">${esc(r.error)}${r.gemini_level ? ` &nbsp;·&nbsp; Gemini：${geminiCell(r)}` : ''}${r.yt_translate_status ? ` &nbsp;·&nbsp; YT翻译：${ytCell(r)}` : ''}${r.cf_trace_status ? ` &nbsp;·&nbsp; CF：${cfCell(r)}` : ''}${r.gh_raw_status ? ` &nbsp;·&nbsp; GH Raw：${ghCell(r)}` : ''}</td>`}</tr>`;
+  }).join('')}</tbody></table>`;
 }
 function openModal(title, html, pushPrev = false) {
   if (pushPrev && $('#modal').classList.contains('show')) {
@@ -608,31 +922,83 @@ async function showHistory(node) {
   const rows = await api('/api/history?node=' + encodeURIComponent(node));
   const ips = {}; rows.filter(r => r.ok).forEach(r => ips[r.ip] = (ips[r.ip] || 0) + 1);
   const summary = Object.entries(ips).map(([ip, c]) => `<span class="tag mono">${esc(ip)} ×${c}</span>`).join(' ');
-  openModal(`历史记录：${node}（${rows.length} 次）`, `<div style="margin-bottom:10px">出现过的 IP：${summary || '—'}</div>` + resultTable(rows, false));
+  openModal(`历史记录：${node}（${rows.length} 次）`, `<div style="margin-bottom:10px">出现过的 IP：${summary || '—'}</div>` + resultTable(rows, false, true));
 }
 async function showIp(ip) {
   const rows = await api('/api/ip?ip=' + encodeURIComponent(ip));
   const nodes = [...new Set(rows.map(r => r.node))];
-  openModal(`IP ${ip}：出现在 ${nodes.length} 个节点`, resultTable(rows, true));
+  openModal(`IP ${ip}：出现在 ${nodes.length} 个节点`, resultTable(rows, true, true));
 }
 async function showRun(id) {
   const rows = await api('/api/run?id=' + id);
+  const runMeta = S.runs.find(x => x.id === id);
+  const isDisabled = rows.length ? rows[0].run_enabled === 0 : (runMeta ? !runMeta.enabled : false);
+  const offTag = isDisabled ? ' <span class="tag" style="margin-left:8px">已关闭（不参与最新结果统计）</span>' : '';
   openModal(`第 ${id} 次测试（${rows.length} 条）`,
-    `<div style="margin-bottom:10px"><button onclick="location.href='/api/export.csv?run_id=${id}'">导出本次 CSV</button></div>` + resultTable(rows, true));
+    `<div style="margin-bottom:10px"><button type="button" data-exportrun="${id}">导出本次 CSV</button>${offTag}</div>` + resultTable(rows, true, false));
 }
 
 /* ---------------------------------------------------------------- 测试记录 */
 async function loadRuns() {
   const runs = await api('/api/runs');
-  $('#runsBody').innerHTML = runs.map(r => `<tr>
-    <td class="mono">${r.id}</td><td>${fmtTime(r.started_at)}</td>
-    <td>${r.finished_at ? fmtDur(r.finished_at - r.started_at) : '<span class="tag warn">进行中</span>'}</td>
-    <td>${r.note === 'auto' ? '定时' : r.note === 'manual' ? '手动' : '—'}</td>
-    <td class="mono">${r.total}</td><td class="mono" style="color:var(--ok)">${r.ok}</td><td class="mono" style="color:var(--bad)">${r.fail}</td>
-    <td class="dim">${['auto', 'manual'].includes(r.note) ? '' : esc(r.note || '')}</td>
-    <td><button class="sm" data-run="${r.id}">查看</button> <button class="sm" data-delrun="${r.id}">删除</button></td></tr>`).join('')
-    || '<tr><td colspan="9" class="dim">暂无</td></tr>';
+  S.runs = runs;
+  const enabledCount = runs.filter(r => r.enabled).length;
+  $('#runsSummary').textContent = runs.length
+    ? `共 ${runs.length} 条记录，已开启 ${enabledCount} 条（仅开启的记录参与「最新结果」统计）`
+    : '暂无测试记录';
+  $('#btnRunsEnableAll').disabled = !runs.length || enabledCount === runs.length;
+  $('#btnRunsDisableAll').disabled = !runs.length || enabledCount === 0;
+  const swRole = NATIVE_SWITCH ? '' : ' role="switch"';
+  $('#runsBody').innerHTML = runs.map(r => {
+    const isImport = r.note === 'import' || (typeof r.note === 'string' && r.note.startsWith('import:'));
+    const triggerHtml = r.note === 'auto' ? '定时' : r.note === 'manual' ? '手动' : isImport ? '<span class="tag">导入</span>' : '—';
+    const durHtml = isImport ? '—' : (r.finished_at ? fmtDur(r.finished_at - r.started_at) : '<span class="tag warn">进行中</span>');
+    const noteText = typeof r.note === 'string' && r.note.startsWith('import:')
+      ? r.note.slice(7)
+      : (['auto', 'manual', 'import'].includes(r.note) ? '' : (r.note || ''));
+    const on = Boolean(r.enabled);
+    return `<tr class="${on ? '' : 'run-off'}">
+      <td class="run-keep"><label class="run-switch" title="开启后参与「最新结果」统计"><input type="checkbox" switch${swRole} class="sw-input" data-togglerun="${r.id}" aria-label="启用第 ${r.id} 次测试记录" ${on ? 'checked' : ''}><span class="sw-state">${on ? '开' : '关'}</span></label></td>
+      <td class="mono">${r.id}</td><td>${fmtTime(r.started_at)}</td>
+      <td>${durHtml}</td>
+      <td>${triggerHtml}</td>
+      <td class="mono">${r.total}</td><td class="mono" style="color:var(--ok)">${r.ok}</td><td class="mono" style="color:var(--bad)">${r.fail}</td>
+      <td class="dim">${esc(noteText)}</td>
+      <td class="run-keep"><button type="button" class="sm" data-run="${r.id}">查看</button> <button type="button" class="sm" data-delrun="${r.id}">删除</button></td></tr>`;
+  }).join('') || '<tr><td colspan="10" class="dim">暂无</td></tr>';
 }
+$('#runsBody').addEventListener('change', async (e) => {
+  const inp = e.target.closest('[data-togglerun]');
+  if (!inp) return;
+  const id = +inp.dataset.togglerun;
+  const enabled = inp.checked;
+  inp.disabled = true;
+  try {
+    await api('/api/run/toggle', { id, enabled });
+    await loadRuns();
+    await loadLatest();
+    toast(enabled ? `已开启第 #${id} 次测试记录` : `已关闭第 #${id} 次测试记录`);
+  } catch (err) {
+    inp.checked = !enabled;
+    inp.disabled = false;
+    toast('切换失败：' + err.message, 3500);
+  }
+});
+async function toggleAllRuns(enabled) {
+  $('#btnRunsEnableAll').disabled = true;
+  $('#btnRunsDisableAll').disabled = true;
+  try {
+    await api('/api/runs/toggle_all', { enabled });
+    await loadRuns();
+    await loadLatest();
+    toast(enabled ? '已开启全部测试记录' : '已关闭全部测试记录');
+  } catch (err) {
+    await loadRuns();
+    toast('操作失败：' + err.message, 3500);
+  }
+}
+$('#btnRunsEnableAll').addEventListener('click', () => toggleAllRuns(true));
+$('#btnRunsDisableAll').addEventListener('click', () => toggleAllRuns(false));
 
 /* ---------------------------------------------------------------- 设置 */
 const CFG_FIELDS = [
@@ -656,21 +1022,29 @@ const CFG_FIELDS = [
   ['check_yt_translate', '启用 YouTube 字幕翻译检测', 'bool', '实时拉取公开视频的 ASR 自动生成英文字幕轨并探测简体中文翻译是否触发 429 限流（与 ip.cx 并发、与 Gemini 错峰执行）'],
   ['yt_video_id', 'YouTube 测试视频 ID', 'text', '默认 dQw4w9WgXcQ（也支持粘贴完整 YouTube 链接，需含英文自动生成字幕）'],
   ['yt_timeout_sec', 'YouTube 字幕检测超时 (秒)', 'number'],
+  ['check_cf_trace', '启用 Cloudflare Trace 检测', 'bool', '探测 one.one.one.one/cdn-cgi/trace，解析 colo 机房、loc 地区、WARP 状态并与 ip.cx 对比出口 IP（与 ip.cx 并发执行）'],
+  ['cf_trace_url', 'Cloudflare Trace URL', 'text', '默认 https://one.one.one.one/cdn-cgi/trace'],
+  ['cf_trace_timeout_sec', 'Cloudflare Trace 超时 (秒)', 'number'],
+  ['check_gh_raw', '启用 GitHub Raw 检测', 'bool', '探测 raw.githubusercontent.com 文件下载可用性、Fastly 边缘机房 (POP) 与延迟（与 ip.cx 并发执行）'],
+  ['gh_raw_url', 'GitHub Raw 测试 URL', 'text', '默认 https://raw.githubusercontent.com/github/gitignore/main/README.md'],
+  ['gh_raw_timeout_sec', 'GitHub Raw 检测超时 (秒)', 'number'],
   ['auto_interval_min', '定时自动测试间隔 (分钟)', 'number', '0 = 关闭；需要本程序保持运行'],
   ['auto_nodes_mode', '定时测试的节点', 'autonodes'],
 ];
 function renderSettings() {
   const c = S.overview.config, sels = S.overview.selectors || [];
   $('#cfgForm').innerHTML = CFG_FIELDS.map(([k, label, type, hint]) => {
+    const id = `cfg-${k}`;
+    const desc = hint ? ` aria-describedby="cfg-hint-${k}"` : '';
     let input;
-    if (type === 'bool') input = `<input type="checkbox" data-k="${k}" ${c[k] ? 'checked' : ''} style="justify-self:start">`;
-    else if (type === 'select') input = `<select data-k="${k}">${[...new Set(['GLOBAL', ...sels])].map(s =>
+    if (type === 'bool') input = `<input id="${id}" name="${k}" type="checkbox" data-k="${k}" ${c[k] ? 'checked' : ''} style="justify-self:start"${desc}>`;
+    else if (type === 'select') input = `<select id="${id}" name="${k}" data-k="${k}"${desc}>${[...new Set(['GLOBAL', ...sels])].map(s =>
       `<option ${s === c[k] ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`;
-    else if (type === 'autonodes') input = `<select data-k="auto_nodes_mode"><option value="all" ${!c.auto_nodes?.length ? 'selected' : ''}>全部节点</option>
+    else if (type === 'autonodes') input = `<select id="${id}" name="${k}" data-k="auto_nodes_mode"${desc}><option value="all" ${!c.auto_nodes?.length ? 'selected' : ''}>全部节点</option>
       <option value="sel" ${c.auto_nodes?.length ? 'selected' : ''}>保存时左侧选中的节点${c.auto_nodes?.length ? `（当前 ${c.auto_nodes.length} 个）` : ''}</option></select>`;
-    else if (type === 'password') input = `<div class="pw-wrap"><input type="password" data-k="${k}" value="${esc(c[k])}" autocomplete="off" placeholder="AIza...（留空则仅无 Key 探测）"><button type="button" class="sm" data-toggle-pw="${k}">显示</button></div>`;
-    else input = `<input type="${type}" data-k="${k}" value="${esc(c[k])}" ${type === 'number' ? 'step="any"' : ''}>`;
-    return `<label>${label}</label>${input}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}`;
+    else if (type === 'password') input = `<div class="pw-wrap"><input id="${id}" name="${k}" type="password" data-k="${k}" value="${esc(c[k])}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="AIza...（留空则仅无 Key 探测）"${desc}><button type="button" class="sm" data-toggle-pw="${k}" aria-pressed="false">显示</button></div>`;
+    else input = `<input id="${id}" name="${k}" type="${type}" data-k="${k}" value="${esc(c[k])}" ${type === 'number' ? 'step="any"' : 'autocorrect="off" autocapitalize="none" spellcheck="false"'}${desc}>`;
+    return `<label for="${id}">${label}</label>${input}${hint ? `<div id="cfg-hint-${k}" class="hint">${esc(hint)}</div>` : ''}`;
   }).join('');
 }
 $('#cfgForm').addEventListener('click', (e) => {
@@ -681,8 +1055,10 @@ $('#cfgForm').addEventListener('click', (e) => {
   const show = inp.type === 'password';
   inp.type = show ? 'text' : 'password';
   btn.textContent = show ? '隐藏' : '显示';
+  btn.setAttribute('aria-pressed', String(show));
 });
-$('#btnSaveCfg').onclick = async () => {
+$('#cfgFormWrap').addEventListener('submit', async (e) => {
+  e.preventDefault();
   const patch = {};
   document.querySelectorAll('#cfgForm [data-k]').forEach(el => {
     const k = el.dataset.k;
@@ -692,7 +1068,7 @@ $('#btnSaveCfg').onclick = async () => {
     else patch[k] = el.value.trim();
   });
   try { await api('/api/config', patch); toast('已保存'); await loadOverview(); } catch (e) { toast('保存失败：' + e.message); }
-};
+});
 
 /* ---------------------------------------------------------------- 启停 & 轮询 */
 $('#btnStart').onclick = async () => {
@@ -762,7 +1138,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
 
 (async () => {
   try { await loadOverview(); } catch (e) { toast('加载失败：' + e.message, 5000); }
-  await loadLatest(); loadRuns(); poll();
+  await loadRuns(); await loadLatest(); poll();
 })();
 </script>
 </body>
