@@ -1,6 +1,6 @@
 # ip.cx 节点出口记录器
 
-逐个切换 Clash（Mihomo）节点，经由该节点访问 https://ip.cx/，解析出口 IP 的
+逐个切换 Clash（Mihomo）节点，经由该节点访问 https://ip.cx/ 解析出口 IP 的
 归属地、ISP、ASN、IP 类型（数据中心/住宅）、代理/威胁状态、IP 评分等信息，并记录到本地 SQLite。
 自带网页界面，**只依赖 Python 标准库**（不用 pip 安装任何东西）。
 
